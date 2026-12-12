@@ -88,16 +88,16 @@ int RemoteBitbang_client::writeTMS(const uint8_t *tms, uint32_t len,
 	uint8_t base_v = '0' + _last_tdi;
 	for (uint32_t pos = 0; pos < len; pos++) {
 		// buffer full -> write
-		if ((_num_bytes + 2) >= _buffer_size)
-			flush();
+		if ((_num_bytes + 2) >= _buffer_size && flush() < 0)
+			return -1;
 		_last_tms = (tms[pos >> 3] & (1 << (pos & 0x07))) ? TMS_BIT : 0;
 		_xfer_buf[_num_bytes++] = base_v + _last_tms;
 		_xfer_buf[_num_bytes++] = base_v + _last_tms + TCK_BIT;
 	}
 
 	// flush where it's asked or if the buffer is full
-	if (flush_buffer || _num_bytes == _buffer_size)
-		return flush();
+	if ((flush_buffer || _num_bytes == _buffer_size) && flush() < 0)
+		return -1;
 	return len;
 }
 
@@ -111,9 +111,9 @@ int RemoteBitbang_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len,
 	for (uint32_t pos = 0; pos < len; pos++) {
 		const uint32_t pos_byte = (pos >> 3);
 		const uint32_t pos_bit  = (1 << (pos & 0x07));
-		if ((_num_bytes + 2) >= _buffer_size)
-			flush();
-		_last_tdi = (tx[pos_byte] & pos_bit) ? TDI_BIT : 0;
+		if ((_num_bytes + 2) >= _buffer_size && flush() < 0)
+			return -1;
+		_last_tdi = (tx && (tx[pos_byte] & pos_bit)) ? TDI_BIT : 0;
 		if (end && pos == len - 1) {
 			_last_tms = TMS_BIT;
 			base_v = '0' + _last_tms;
@@ -122,7 +122,8 @@ int RemoteBitbang_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len,
 		_xfer_buf[_num_bytes++] = base_v + _last_tdi + TCK_BIT;
 		if (rx) {
 			uint8_t tdo;
-			ll_write(&tdo);
+			if (!ll_write(&tdo))
+				return -1;
 			if (tdo == '1')
 				rx[pos_byte] |= pos_bit;
 			else
@@ -144,20 +145,21 @@ int RemoteBitbang_client::toggleClk(uint8_t /*tms*/,
 	const uint8_t val = (_last_tms | _last_tdi);
 
 	for (uint32_t len = 0; len < clk_len; len++) {
-		if ((_num_bytes + 2) >= _buffer_size)
-			flush();
+		if ((_num_bytes + 2) >= _buffer_size && flush() < 0)
+			return -1;
 		_xfer_buf[_num_bytes++] = '0' + val;
 		_xfer_buf[_num_bytes++] = '0' + (val | TCK_BIT);
 	}
 
-	flush();
+	if (flush() < 0)
+		return -1;
 
 	return clk_len;
 }
 
 int RemoteBitbang_client::flush()
 {
-	return ll_write(NULL);
+	return ll_write(NULL) ? 0 : -1;
 }
 
 int RemoteBitbang_client::setClkFreq(uint32_t clkHz)
@@ -186,17 +188,26 @@ bool RemoteBitbang_client::open_connection(const std::string &ip_addr)
 	}
 
 	int one = 1;
+#ifdef SO_NOSIGPIPE
+	setsockopt(_sock, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&one, sizeof(one));
+#endif
 	setsockopt(_sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&one,
 			sizeof(one));
 
 	return true;
 }
 
+#ifdef MSG_NOSIGNAL
+static constexpr int remote_send_flags = MSG_NOSIGNAL;
+#else
+static constexpr int remote_send_flags = 0;
+#endif
+
 ssize_t RemoteBitbang_client::xfer_pkt(uint8_t instr, uint8_t *rx)
 {
 	ssize_t len;
 	// 1. instruction
-	if ((len = write(_sock, &instr, 1)) == -1) {
+	if ((len = send(_sock, &instr, 1, remote_send_flags)) != 1) {
 		printError("Send instruction failed with error " +
 				std::to_string(len));
 		return -1;
@@ -204,9 +215,9 @@ ssize_t RemoteBitbang_client::xfer_pkt(uint8_t instr, uint8_t *rx)
 
 	if (rx) {
 		len = recv(_sock, rx, 1, 0);
-		if (len < 0) {
+		if (len != 1) {
 			printError("Receive error");
-			return len;
+			return -1;
 		}
 	}
 
@@ -218,13 +229,17 @@ bool RemoteBitbang_client::ll_write(uint8_t *tdo)
 	if (_num_bytes == 0)
 		return true;
 
-	ssize_t len;
-	// write current buffer
-	if ((len = write(_sock, _xfer_buf, _num_bytes)) == -1) {
-		printError("Send error error: " + std::to_string(len));
-		return false;
-	}
+	const size_t expected = _num_bytes;
 	_num_bytes = 0;
+	size_t sent = 0;
+	while (sent < expected) {
+		const ssize_t n = send(_sock, _xfer_buf + sent, expected - sent, remote_send_flags);
+		if (n <= 0) {
+			printError("Remote bitbang send failed");
+			return false;
+		}
+		sent += n;
+	}
 
 	// read only one char (if tdo is not null
 	if (tdo) {

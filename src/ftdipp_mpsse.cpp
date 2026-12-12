@@ -519,14 +519,15 @@ int FTDIpp_MPSSE::mpsse_write()
 	display("%s %d\n", __func__, _num);
 #endif
 
-	if ((ret = ftdi_write_data(_ftdi, _buffer, _num)) != _num) {
+	const int expected = _num;
+	_num = 0;  // A partially sent command must never be replayed.
+	if ((ret = ftdi_write_data(_ftdi, _buffer, expected)) != expected) {
 		printError("mpsse_write: fail to write with error " +
 				std::to_string(ret) + " (" +
 				std::string(ftdi_get_error_string(_ftdi)) + ")");
-		return ret;
+		return -1;
 	}
 
-	_num = 0;
 	return ret;
 }
 
@@ -551,7 +552,8 @@ int FTDIpp_MPSSE::mpsse_read(unsigned char *rx_buff, int len)
 		return ret;
 	}
 
-	do {
+	int empty_reads = 0;
+	while (len > 0) {
 		n = ftdi_read_data(_ftdi, p, len);
 		if (n < 0) {
 			fprintf(stderr, "Error: ftdi_read_data in %s", __func__);
@@ -565,10 +567,19 @@ int FTDIpp_MPSSE::mpsse_read(unsigned char *rx_buff, int len)
 		}
 #endif
 
+		if (n == 0) {
+			// Status-only USB packets are possible. Bound retries without data.
+			if (++empty_reads == 3) {
+				printError("mpsse_read: incomplete response");
+				return -1;
+			}
+			continue;
+		}
+		empty_reads = 0;
 		len -= n;
 		p += n;
 		num_read += n;
-	} while (len > 0);
+	}
 	return num_read;
 }
 

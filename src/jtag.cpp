@@ -242,11 +242,16 @@ Jtag::Jtag(const cable_t &cable,
 	}
 
 	_tms_buffer = (unsigned char *)malloc(sizeof(unsigned char) * _tms_buffer_size);
-	if (_tms_buffer == nullptr)
-		throw std::runtime_error("Error: memory allocation failed");
-	memset(_tms_buffer, 0, _tms_buffer_size);
-
-	detectChain(32);
+	try {
+		if (_tms_buffer == nullptr)
+			throw std::runtime_error("Error: memory allocation failed");
+		memset(_tms_buffer, 0, _tms_buffer_size);
+		detectChain(32);
+	} catch (...) {
+		free(_tms_buffer);
+		delete _jtag;
+		throw;
+	}
 }
 
 Jtag::~Jtag()
@@ -420,13 +425,29 @@ int Jtag::flushTMS(bool flush_buffer)
 
 		ret = _jtag->writeTMS(_tms_buffer, _num_tms, flush_buffer, _curr_tdi);
 
-		/* reset buffer and number of bits */
+		const int expected = _num_tms;
 		memset(_tms_buffer, 0, _tms_buffer_size);
 		_num_tms = 0;
-	} else if (flush_buffer) {
-		_jtag->flush();
+		if (ret < 0 || (ret > 0 && ret != expected))
+			throw std::runtime_error("JTAG TMS transfer failed");
+	} else if (flush_buffer && _jtag->flush() < 0) {
+		throw std::runtime_error("JTAG transport flush failed");
 	}
 	return ret;
+}
+
+void Jtag::flush()
+{
+	flushTMS();
+	if (_jtag->flush() < 0)
+		throw std::runtime_error("JTAG transport flush failed");
+}
+
+void Jtag::finish()
+{
+	flushTMS();
+	if (_jtag->finish() < 0)
+		throw std::runtime_error("JTAG transport final drain failed");
 }
 
 void Jtag::go_test_logic_reset()
@@ -441,7 +462,14 @@ void Jtag::go_test_logic_reset()
 int Jtag::read_write(const uint8_t *tdi, unsigned char *tdo, int len, char last)
 {
 	flushTMS(false);
-	_jtag->writeTDI(tdi, tdo, len, last);
+	if (len < 0 || (len == 0 && last))
+		throw std::runtime_error("Invalid JTAG shift length");
+	if (len == 0)
+		return 0;
+	const int written = _jtag->writeTDI(tdi, tdo, len, last);
+	// Some backends report zero on success, others return a bit count.
+	if (written < 0 || (written > 0 && written != len))
+		throw std::runtime_error("JTAG TDI transfer failed");
 	if (last == 1)
 		_state = (_state == SHIFT_DR) ? EXIT1_DR : EXIT1_IR;
 	return 0;
@@ -451,10 +479,9 @@ void Jtag::toggleClk(int nb, uint8_t tdi)
 {
 	unsigned char c = (TEST_LOGIC_RESET == _state) ? 1 : 0;
 	flushTMS(false);
-	if (_jtag->toggleClk(c, tdi, nb) >= 0)
-		return;
-	throw std::exception();
-	return;
+	const int clocked = _jtag->toggleClk(c, tdi, nb);
+	if (clocked < 0 || (clocked > 0 && clocked != nb))
+		throw std::runtime_error("JTAG clock transfer failed");
 }
 
 int Jtag::shiftDR(const uint8_t *tdi, unsigned char *tdo, int drlen, tapState_t end_state)
