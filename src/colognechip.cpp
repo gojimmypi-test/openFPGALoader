@@ -369,7 +369,7 @@ void CologneChip::programJTAG_sram(const uint8_t *data, int length)
 
 	Jtag::tapState_t next_state = Jtag::SHIFT_DR;
 	for (int i = 0; i < length; i += size) {
-		if (length < i + size) {
+		if (length - i <= size) {
 			size = length-i;
 			next_state = Jtag::RUN_TEST_IDLE;
 		}
