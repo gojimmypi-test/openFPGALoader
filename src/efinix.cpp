@@ -292,15 +292,15 @@ bool Efinix::dumpFlash(uint32_t base_addr, uint32_t len)
 
 	/* prepare SPI access */
 	printInfo("Read Flash ", false);
+	bool complete = false;
 	try {
 		SPIFlash flash(reinterpret_cast<FlashInterface *>(_spi), false, _verbose);
 		flash.reset();
 		flash.power_up();
-		flash.dump(_filename, base_addr, len);
+		complete = flash.dump(_filename, base_addr, len);
 	} catch (std::exception &e) {
 		printError("Fail");
 		printError(std::string(e.what()));
-		return false;
 	}
 
 	/* release SPI access.  XXX later: refactor to use reset() and make sure the behavior is the same */
@@ -317,7 +317,7 @@ bool Efinix::dumpFlash(uint32_t base_addr, uint32_t len)
 	else
 		printSuccess("DONE");
 
-	return false;
+	return complete && timeout != 0;
 }
 
 bool Efinix::programSPI(unsigned int offset, const uint8_t *data,
