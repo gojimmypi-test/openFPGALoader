@@ -1,9 +1,10 @@
-name: Test
+name: Offline CI
 
 on:
   push:
+    branches: [develop]
   pull_request:
-  workflow_dispatch:
+    branches: [develop]
 
 permissions:
   contents: read
@@ -11,7 +12,6 @@ permissions:
 jobs:
 
   doc:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))
     runs-on: ubuntu-latest
     name: '📓 Docs'
 
@@ -84,6 +84,17 @@ jobs:
         install -m 644 ../LICENSE "${_licenses}"
 
         tar -cvzf ../ubtuntu${{ matrix.os }}.04-openFPGALoader.tgz -C dist .
+
+    - name: Offline regression tests
+      run: |
+        for test in tests/gatemate-sram-termination.py tests/flash-dump.py tests/gatemate-spi-dummy.py; do
+          if [[ -f "$test" ]]; then
+            python3 "$test"
+          fi
+        done
+        if [[ -f tests/jtag-transport.py ]]; then
+          python3 tests/jtag-transport.py --binary build/openFPGALoader
+        fi
 
     - name: '📤 Upload artifact: tarball'
       uses: actions/upload-artifact@v4
