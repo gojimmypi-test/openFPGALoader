@@ -144,8 +144,8 @@ int XVC_client::writeTMS(const uint8_t *tms, uint32_t len, bool flush_buffer,
 	}
 
 	// flush where it's asked or if the buffer is full
-	if (flush_buffer || _num_bits == _buffer_size * 8)
-		return flush();
+	if ((flush_buffer || _num_bits == _buffer_size * 8) && flush() < 0)
+		return -1;
 	return len;
 }
 
@@ -153,8 +153,8 @@ int XVC_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len, bool end)
 {
 	if (len == 0)  // nothing to do
 		return 0;
-	if (_num_bits != 0)  // flush buffer to simplify next step
-		flush();
+	if (_num_bits != 0 && flush() < 0)
+		return -1;
 
 	uint32_t xfer_len = _buffer_size * 8;  // default to buffer capacity
 	uint8_t tms = (_last_tms) ? 0xff : 0x00;  // set tms byte
@@ -167,7 +167,10 @@ int XVC_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len, bool end)
 			xfer_len = len - rest;  // reduce xfer len
 		uint16_t tt = (xfer_len + 7) >> 3;  // convert to Byte
 		memset(_tms, tms, tt);  // fill tms buffer
-		memcpy(_tditdo, tx_ptr, tt);  // fill tdi buffer
+		if (tx)
+			memcpy(_tditdo, tx_ptr, tt);
+		else
+			memset(_tditdo, 0, tt);
 		_num_bits = xfer_len;  // set buffer size in bit
 		if (end && xfer_len + rest == len) {  // last sequence: set tms 1
 			_last_tms = 1;
@@ -177,13 +180,14 @@ int XVC_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len, bool end)
 		if(!ll_write((rx) ? rx_ptr : NULL))  // write
 			throw std::runtime_error("xvc ll_write fails");
 
-		tx_ptr += tt;
+		if (tx)
+			tx_ptr += tt;
 		if (rx)
 			rx_ptr += tt;
 	}
 	/* Save last tdi state for futur use */
 	const uint32_t last = len - 1;
-	_last_tdi = (tx[last >> 3] >> (last & 0x07)) & 1;
+	_last_tdi = tx ? (tx[last >> 3] >> (last & 0x07)) & 1 : 0;
 
 	return len;
 }
@@ -201,8 +205,8 @@ int XVC_client::toggleClk(uint8_t /*tms*/, uint8_t /*tdi*/, uint32_t clk_len)
 	uint32_t len = clk_len;
 
 	// flush buffer before starting
-	if (_num_bits != 0)
-		flush();
+	if (_num_bits != 0 && flush() < 0)
+		return -1;
 
 	memset(_tditdo, curr_tdi, _buffer_size);
 	memset(_tms, curr_tms, _buffer_size);
@@ -220,7 +224,7 @@ int XVC_client::toggleClk(uint8_t /*tms*/, uint8_t /*tdi*/, uint32_t clk_len)
 
 int XVC_client::flush()
 {
-	return ll_write(NULL);
+	return ll_write(NULL) ? 0 : -1;
 }
 
 
@@ -394,10 +398,10 @@ bool XVC_client::ll_write(uint8_t *tdo)
 	memcpy(_xfer_buf + 4, _tms, numbytes);
 	memcpy(_xfer_buf + 4 + numbytes, _tditdo, numbytes);
 
+	_num_bits = 0;
 	if ((ret = xfer_pkt("shift:\0", _xfer_buf, (2 * numbytes) + 4,
 					_tditdo, numbytes, true)) < 0)
 		return false;
-	_num_bits = 0;  // clear counter
 
 	if (tdo)
 		memcpy(tdo, _tditdo, numbytes);

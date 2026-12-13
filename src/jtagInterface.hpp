@@ -116,6 +116,7 @@ class JtagInterface {
 	 * \return 1 if success, 0 if nothing to write, -1 is something wrong
 	 */
 	virtual int flush() = 0;
+	virtual int finish() { return flush(); }
 
  protected:
 	uint32_t _clkHZ; /*!< current clk frequency */

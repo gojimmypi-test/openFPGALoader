@@ -86,6 +86,7 @@ class FtdiJtagMPSSE : public JtagInterface, public FTDIpp_MPSSE {
 	bool isFull() override { return false;}
 
 	int flush() override;
+	int finish() override;
 
  private:
 	void init_internal(const mpsse_bit_config &cable);
@@ -108,6 +109,7 @@ class FtdiJtagMPSSE : public JtagInterface, public FTDIpp_MPSSE {
 	 *        pos is used for write and neg to sample
 	 */
 	void config_edge();
+	bool _finish_attempted = false;
 	bool _ch552WA; /* avoid errors with SiPeed tangNano */
 	bool _cmd8EWA; /* avoid errors with Sipeed FT2232H emulation */
 	uint8_t _write_mode; /**< write edge configuration */

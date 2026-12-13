@@ -44,12 +44,18 @@ FtdiJtagMPSSE::FtdiJtagMPSSE(const cable_t &cable,
 
 FtdiJtagMPSSE::~FtdiJtagMPSSE()
 {
-	int read;
+	if (!_finish_attempted && finish() < 0)
+		fprintf(stderr, "FTDI JTAG shutdown drain failed\n");
+}
+
+int FtdiJtagMPSSE::finish()
+{
+	_finish_attempted = true;
 	/* Before shutdown, we must wait until everything is shifted out
 	 * Do this by temporary enabling loopback mode, write something
 	 * and wait until we can read it back
 	 */
-	static unsigned char tbuf[16] = { SET_BITS_LOW, 0xff, 0x00,
+	unsigned char tbuf[16] = { SET_BITS_LOW, 0xff, 0x00,
 		SET_BITS_HIGH, 0xff, 0x00,
 		LOOPBACK_START,
 		static_cast<unsigned char>(MPSSE_DO_READ | _read_mode |
@@ -58,11 +64,11 @@ FtdiJtagMPSSE::~FtdiJtagMPSSE()
 		0xaa, 0x55, 0x00, 0xff, 0xaa,
 		LOOPBACK_END
 	};
-	mpsse_store(tbuf, 16);
-	read = mpsse_read(tbuf, 5);
-	if (read != 5)
-		fprintf(stderr,
-			"Loopback failed, expect problems on later runs %d\n", read);
+	unsigned char reply[5];
+	if (mpsse_store(tbuf, sizeof(tbuf)) < 0 ||
+			mpsse_read(reply, sizeof(reply)) != sizeof(reply))
+		return -1;
+	return memcmp(reply, tbuf + 10, sizeof(reply)) == 0 ? 0 : -1;
 }
 
 void FtdiJtagMPSSE::init_internal(const mpsse_bit_config &cable)
@@ -120,7 +126,6 @@ void FtdiJtagMPSSE::config_edge()
 
 int FtdiJtagMPSSE::writeTMS(const uint8_t *tms, uint32_t len, bool flush_buffer, const uint8_t tdi)
 {
-	(void) flush_buffer;
 	display("%s %u %u\n", __func__, len, (len/8)+1);
 	uint8_t curr_tdi = (tdi << 7);
 
@@ -148,15 +153,18 @@ int FtdiJtagMPSSE::writeTMS(const uint8_t *tms, uint32_t len, bool flush_buffer,
 		buf[2] |= (curr_tms << bit_to_send);
 		pos+=3;
 
-		mpsse_store(buf, 3);
+		if (mpsse_store(buf, 3) < 0)
+			return -1;
 		if (pos == iter * 3) {
 			pos = 0;
 			if (mpsse_write() < 0)
-				printf("writeTMS: error\n");
+				return -1;
 
 			if (_ch552WA) {
 				uint8_t c[len/8+1];
 				int ret = ftdi_read_data(_ftdi, c, len/8+1);
+				if (ret < 0)
+					return -1;
 				if (ret != 0) {
 					printf("ret : %d\n", ret);
 				}
@@ -164,11 +172,12 @@ int FtdiJtagMPSSE::writeTMS(const uint8_t *tms, uint32_t len, bool flush_buffer,
 		}
 		xfer -= bit_to_send;
 	}
-	if (flush_buffer)
-		mpsse_write();
+	if (flush_buffer && mpsse_write() < 0)
+		return -1;
 	if (_ch552WA) {
 		uint8_t c[len/8+1];
-		ftdi_read_data(_ftdi, c, len/8+1);
+		if (ftdi_read_data(_ftdi, c, len/8+1) < 0)
+			return -1;
 	}
 
 	return len;
@@ -192,18 +201,20 @@ int FtdiJtagMPSSE::toggleClk(uint8_t tms, uint8_t tdi, uint32_t clk_len)
 			unsigned int chunk = len;
 			if (chunk > 0x10000 * 8)
 				chunk = 0x10000 * 8;
-			if (chunk  > 8) {
+			if (chunk >= 8) {
 				unsigned cycles8 = chunk / 8;
 				len -= cycles8 * 8;
 				cycles8--;
 				buf[1] = ((cycles8)		) & 0xff;
 				buf[2] = ((cycles8) >> 8) & 0xff;
-				mpsse_store(buf, 3);
+				if (mpsse_store(buf, 3) < 0)
+					return -1;
 			}
 			if (len && len < 9) {
 				buf[0] = 0x8E;
 				buf[1] = len - 1;
-				mpsse_store(buf, 2);
+				if (mpsse_store(buf, 2) < 0)
+					return -1;
 				len = 0;
 			}
 		}
@@ -232,6 +243,9 @@ static unsigned char bit_reverse(unsigned char b) {
 
 int FtdiJtagMPSSE::writeTDI(const uint8_t *tdi, uint8_t *tdo, uint32_t len, bool last)
 {
+	if (len == 0)
+		return last ? -1 : 0;
+
 	/* 3 possible case :
 	 *  - n * 8bits to send -> use byte command
 	 *  - less than 8bits   -> use bit command
@@ -257,8 +271,8 @@ int FtdiJtagMPSSE::writeTDI(const uint8_t *tdi, uint8_t *tdo, uint32_t len, bool
 	display("%s len : %u %d %d %d last: %d\n", __func__, len, real_len, nb_byte,
 		nb_bit, last);
 
-	if ((nb_byte + _num + 3) > _buffer_size)
-		mpsse_write();
+	if ((nb_byte + _num + 3) > _buffer_size && mpsse_write() < 0)
+		return -1;
 
 	if ((nb_byte * 8) + nb_bit != real_len) {
 		printf("pas cool\n");
@@ -277,29 +291,35 @@ int FtdiJtagMPSSE::writeTDI(const uint8_t *tdi, uint8_t *tdo, uint32_t len, bool
 		int xfer_len = (nb_byte > xfer) ? xfer : nb_byte;
 		tx_buf[1] = (((xfer_len - 1)     ) & 0xff);  // low
 		tx_buf[2] = (((xfer_len - 1) >> 8) & 0xff);  // high
-		mpsse_store(tx_buf, 3);
+		if (mpsse_store(tx_buf, 3) < 0)
+			return -1;
 		if (tdi) {
 			if (use_msb_first) {
 				for (int i = 0; i < xfer_len; i++) {
 					rev[i] = bit_reverse(tx_ptr[i]); 
 				}
 			}
-			mpsse_store(use_msb_first ? rev : tx_ptr, xfer_len);
+			if (mpsse_store(use_msb_first ? rev : tx_ptr, xfer_len) < 0)
+				return -1;
 			tx_ptr += xfer_len;
 		}
 		if (tdo) {
-			mpsse_read(rx_ptr, xfer_len);
+			if (mpsse_read(rx_ptr, xfer_len) < 0)
+				return -1;
 			rx_ptr += xfer_len;
 		} else if (_ch552WA) {
-			mpsse_write();
-			ftdi_read_data(_ftdi, c, xfer_len);
+			if (mpsse_write() < 0)
+				return -1;
+			if (ftdi_read_data(_ftdi, c, xfer_len) < 0)
+				return -1;
 		} else if (!last) {
-			mpsse_write();
+			if (mpsse_write() < 0)
+				return -1;
 		}
 		nb_byte -= xfer_len;
 	}
 
-	unsigned char last_bit = (tdi) ? *tx_ptr : 0;
+	unsigned char last_bit = (tdi && (nb_bit || last)) ? *tx_ptr : 0;
 	// never double write when nb_bit == 0
 	bool double_write = (nb_bit != 0) ? true : false;
 
@@ -308,13 +328,16 @@ int FtdiJtagMPSSE::writeTDI(const uint8_t *tdi, uint8_t *tdo, uint32_t len, bool
 		tx_buf[0] |= MPSSE_BITMODE;
 		tx_buf[0] |= MPSSE_LSB;
 		tx_buf[1] = nb_bit - 1;
-		mpsse_store(tx_buf, 2);
+		if (mpsse_store(tx_buf, 2) < 0)
+			return -1;
 		if (tdi) {
 			display("%s last_bit %x size %d\n", __func__, last_bit, nb_bit-1);
-			mpsse_store(last_bit);
+			if (mpsse_store(last_bit) < 0)
+				return -1;
 		}
 		if (tdo && !last) {
-			mpsse_read(rx_ptr, 1);
+			if (mpsse_read(rx_ptr, 1) < 0)
+				return -1;
 			double_write = false;
 			/* realign we have read nb_bit
 			 * since LSB add bit by the left and shift
@@ -324,15 +347,19 @@ int FtdiJtagMPSSE::writeTDI(const uint8_t *tdi, uint8_t *tdo, uint32_t len, bool
 			display("%s %x\n", __func__, *rx_ptr);
 		} else if (_ch552WA) {
 			if (tdo) {
-				mpsse_read(rx_ptr, 1);
+				if (mpsse_read(rx_ptr, 1) < 0)
+					return -1;
 				double_write = false;
 				*rx_ptr >>= (8 - nb_bit);
 			} else {
-				mpsse_write();
-				ftdi_read_data(_ftdi, c, nb_bit);
+				if (mpsse_write() < 0)
+					return -1;
+				if (ftdi_read_data(_ftdi, c, nb_bit) < 0)
+					return -1;
 			}
 		} else if (!last) {
-			mpsse_write();
+			if (mpsse_write() < 0)
+				return -1;
 		}
 	}
 
@@ -354,11 +381,13 @@ int FtdiJtagMPSSE::writeTDI(const uint8_t *tdi, uint8_t *tdo, uint32_t len, bool
 		tx_buf[1] = 0x0;  // send 1bit
 		tx_buf[2] = ((last_bit) ? 0x81 : 0x01);  // we know in TMS tdi is bit 7
 							// and to move to EXIT_XR TMS = 1
-		mpsse_store(tx_buf, 3);
+		if (mpsse_store(tx_buf, 3) < 0)
+			return -1;
 		if (tdo) {
 			unsigned char c[2];
 			int index = 0;
-			mpsse_read(c, 1 + ((double_write)?1:0));
+			if (mpsse_read(c, 1 + ((double_write)?1:0)) < 0)
+				return -1;
 			if (double_write) {
 				*rx_ptr = c[index] >> (8-nb_bit);
 				index++;
@@ -366,10 +395,13 @@ int FtdiJtagMPSSE::writeTDI(const uint8_t *tdi, uint8_t *tdo, uint32_t len, bool
 			/* in this case for 1 one it's always bit 7 */
 			*rx_ptr |= (((c[index]) & 0x80) >> (7 - nb_bit));
 		} else if (_ch552WA) {
-			mpsse_write();
-			ftdi_read_data(_ftdi, c, 1);
+			if (mpsse_write() < 0)
+				return -1;
+			if (ftdi_read_data(_ftdi, c, 1) < 0)
+				return -1;
 		} else {
-			mpsse_write();
+			if (mpsse_write() < 0)
+				return -1;
 		}
 	}
 
@@ -526,7 +558,8 @@ bool FtdiJtagMPSSE::writeTMSTDI(const uint8_t *tms, const uint8_t *tdi,
 					buff_len++;
 					is_end = true;
 				}
-				writeTDI(tdi_buf, tdo_tmp, buff_len, is_end);
+				if (writeTDI(tdi_buf, tdo_tmp, buff_len, is_end) < 0)
+					return false;
 				update_tdo_buff(tdo_tmp, tdo, buff_len);
 				memset(tdi_buf, 0, max_len);
 				buff_len = 0;
@@ -555,7 +588,8 @@ bool FtdiJtagMPSSE::writeTMSTDI(const uint8_t *tms, const uint8_t *tdi,
 
 		/* buffer full? */
 		if (buff_len == 8*max_len && mode == 1) {
-			writeTDI(tdi_buf, tdo_tmp, buff_len, false);
+			if (writeTDI(tdi_buf, tdo_tmp, buff_len, false) < 0)
+				return false;
 			update_tdo_buff(tdo_tmp, tdo, buff_len);
 			memset(tdi_buf, 0, max_len);
 			buff_len = 0;
@@ -575,7 +609,8 @@ bool FtdiJtagMPSSE::writeTMSTDI(const uint8_t *tms, const uint8_t *tdi,
 	if (buff_len > 0) {
 		switch (mode) {
 		case 1:
-			writeTDI(tdi_buf, tdo_tmp, buff_len, false);
+			if (writeTDI(tdi_buf, tdo_tmp, buff_len, false) < 0)
+				return false;
 			update_tdo_buff(tdo_tmp, tdo, buff_len);
 			break;
 		case 2:

@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <vector>
 
@@ -149,7 +150,7 @@ int parse_opt(int argc, char **argv, struct arguments *args,
 void displaySupported(const struct arguments &args);
 
 int main(int argc, char **argv)
-{
+try {
 	cable_t cable;
 	target_board_t *board = NULL;
 	jtag_pins_conf_t pins_config = {0, 0, 0, 0, 0, 0};
@@ -425,9 +426,9 @@ int main(int argc, char **argv)
 	if (args.prg_type == Device::PRG_NONE)
 		args.prg_type = Device::WR_SRAM;
 
-	Jtag *jtag;
+	std::unique_ptr<Jtag> jtag_owner;
 	try {
-		jtag = new Jtag(cable, &pins_config, args.device, args.usb_serial_num,
+		jtag_owner = std::make_unique<Jtag>(cable, &pins_config, args.device, args.usb_serial_num,
 				args.freq, args.verbose, args.ip_adr, args.port,
 				args.invert_read_edge, args.probe_firmware,
 				args.user_misc_devs);
@@ -435,6 +436,8 @@ int main(int argc, char **argv)
 		printError("JTAG init failed with: " + std::string(e.what()));
 		return EXIT_FAILURE;
 	}
+
+	Jtag *jtag = jtag_owner.get();
 
 	/* chain detection */
 	std::vector<uint32_t> listDev = jtag->get_devices_list();
@@ -472,7 +475,7 @@ int main(int argc, char **argv)
 			}
 		}
 		if (args.detect == true) {
-			delete jtag;
+			jtag->finish();
 			return EXIT_SUCCESS;
 		}
 	}
@@ -487,7 +490,7 @@ int main(int argc, char **argv)
 						printError("Use --index-chain to force selection");
 						for (size_t i = 0; i < found; i++)
 							printf("0x%08x\n", listDev[i]);
-						delete(jtag);
+
 						return EXIT_FAILURE;
 					} else {
 						idcode = listDev[i];
@@ -498,14 +501,12 @@ int main(int argc, char **argv)
 			index = args.index_chain;
 			if (index > found) {
 				printError("wrong index for device in JTAG chain");
-				delete(jtag);
 				return EXIT_FAILURE;
 			}
 			idcode = listDev[index];
 		}
 	} else {
 		printError("Error: no device found");
-		delete(jtag);
 		return EXIT_FAILURE;
 	}
 
@@ -515,16 +516,12 @@ int main(int argc, char **argv)
 	if (!args.file_type.compare("svf") ||
 			args.bit_file.find(".svf") != std::string::npos) {
 #ifdef ENABLE_SVF_JTAG
-		SVF_jtag *svf = new SVF_jtag(jtag, args.verbose);
-		try {
-			svf->parse(args.bit_file);
-		} catch (std::exception &e) {
-			return EXIT_FAILURE;
-		}
+		SVF_jtag svf(jtag, args.verbose);
+		svf.parse(args.bit_file);
+		jtag->finish();
 		return EXIT_SUCCESS;
 #else
 		printError("Support for SVF Jtag was not enabled at compile time");
-		delete(jtag);
 		return EXIT_FAILURE;
 #endif
 	}
@@ -534,7 +531,7 @@ int main(int argc, char **argv)
 	 */
 	if (fpga_list.find(idcode) == fpga_list.end()) {
 		std::cerr << "Error: device " << std::hex << idcode << " not supported" << std::endl;
-		delete(jtag);
+
 		return EXIT_FAILURE;
 	}
 
@@ -551,7 +548,6 @@ int main(int argc, char **argv)
 				args.read_dna, args.read_xadc);
 #else
 			printError("Support for Xilinx FPGAs was not enabled at compile time");
-			delete(jtag);
 			return EXIT_FAILURE;
 #endif
 		} else if (fab == "altera") {
@@ -561,7 +557,6 @@ int main(int argc, char **argv)
 				args.verbose, args.flash_sector, args.skip_load_bridge, args.skip_reset);
 #else
 			printError("Support for Altera FPGAs was not enabled at compile time");
-			delete(jtag);
 			return EXIT_FAILURE;
 #endif
 		} else if (fab == "anlogic") {
@@ -570,7 +565,6 @@ int main(int argc, char **argv)
 				args.prg_type, args.verify, args.verbose);
 #else
 			printError("Support for Anlogic FPGAs was not enabled at compile time");
-			delete(jtag);
 			return EXIT_FAILURE;
 #endif
 		} else if (fab == "efinix") {
@@ -580,7 +574,6 @@ int main(int argc, char **argv)
 				args.verify, args.verbose);
 #else
 			printError("Support for Efinix FPGAs was not enabled at compile time");
-			delete(jtag);
 			return EXIT_FAILURE;
 #endif
 		} else if (fab == "Gowin") {
@@ -589,7 +582,6 @@ int main(int argc, char **argv)
 				args.prg_type, args.external_flash, args.verify, args.verbose, args.user_flash);
 #else
 			printError("Support for Gowin FPGAs was not enabled at compile time");
-			delete(jtag);
 			return EXIT_FAILURE;
 #endif
 		} else if (fab == "lattice") {
@@ -599,7 +591,6 @@ int main(int argc, char **argv)
 				args.skip_load_bridge, args.skip_reset, args.transparent_mode);
 #else
 			printError("Support for Lattice FPGAs was not enabled at compile time");
-			delete(jtag);
 			return EXIT_FAILURE;
 #endif
 		} else if (fab == "colognechip") {
@@ -608,19 +599,17 @@ int main(int argc, char **argv)
 				args.prg_type, args.board, args.cable, args.verify, args.verbose);
 #else
 			printError("Support for Cologne Chip FPGAs was not enabled at compile time");
-			delete(jtag);
 			return EXIT_FAILURE;
 #endif
 		} else {
 			printError("Error: manufacturer " + fab + " not supported");
-			delete(jtag);
 			return EXIT_FAILURE;
 		}
 	} catch (std::exception &e) {
 		printError("Error: Failed to claim FPGA device: " + std::string(e.what()));
-		delete(jtag);
 		return EXIT_FAILURE;
 	}
+	std::unique_ptr<Device> fpga_owner(fpga);
 
 	if ((!args.bit_file.empty() ||
 		 !args.secondary_bit_file.empty() ||
@@ -630,8 +619,6 @@ int main(int argc, char **argv)
 			fpga->program(args.offset, args.unprotect_flash);
 		} catch (std::exception &e) {
 			printError("Error: Failed to program FPGA: " + std::string(e.what()));
-			delete(fpga);
-			delete(jtag);
 			return EXIT_FAILURE;
 		}
 	}
@@ -671,11 +658,8 @@ int main(int argc, char **argv)
 			ret = false;
 		}
 
-		if (!ret) {
-			delete(fpga);
-			delete(jtag);
+		if (!ret)
 			return EXIT_FAILURE;
-		}
 	}
 
 	/* detect/display flash */
@@ -707,8 +691,11 @@ int main(int argc, char **argv)
 	if (args.reset)
 		fpga->reset();
 
-	delete(fpga);
-	delete(jtag);
+	jtag->finish();
+	return EXIT_SUCCESS;
+} catch (const std::exception &e) {
+	printError(e.what());
+	return EXIT_FAILURE;
 }
 
 #ifdef ENABLE_XVC_SERVER

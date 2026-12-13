@@ -271,7 +271,8 @@ int FtdiJtagBitBang::write(uint8_t *tdo, int nb_bit)
 	if (ret != _num) {
 		printError("FtdiJtagBitBang::write failed with error " +
 			std::to_string(ret));
-		return ret;
+		_num = 0;
+		return -1;
 	}
 
 	if (tdo) {
