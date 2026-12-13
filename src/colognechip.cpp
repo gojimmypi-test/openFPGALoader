@@ -4,6 +4,7 @@
  * Copyright (C) 2021 Cologne Chip AG <support@colognechip.com>
  */
 
+#include <algorithm>
 #include "colognechip.hpp"
 
 #include <memory>
@@ -425,7 +426,10 @@ int CologneChip::spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t l
 	if (tx != NULL) {
 		for (uint32_t i=0; i < len; i++)
 			jtx[i+1] = ConfigBitstreamParser::reverseByte(tx[i]);
+	} else {
+		std::fill_n(jtx + 1, len, 0);
 	}
+	jtx[xfer_len] = 0;
 
 	_jtag->shiftIR(JTAG_SPI_BYPASS, 6, Jtag::SHIFT_DR);
 
@@ -459,7 +463,10 @@ int CologneChip::spi_put(const uint8_t *tx, uint8_t *rx, uint32_t len)
 	if (tx != NULL) {
 		for (uint32_t i=0; i < len; i++)
 			jtx[i] = ConfigBitstreamParser::reverseByte(tx[i]);
+	} else {
+		std::fill_n(jtx, len, 0);
 	}
+	jtx[xfer_len] = 0;
 
 	_jtag->shiftIR(JTAG_SPI_BYPASS, 6, Jtag::SELECT_DR_SCAN);
 	_jtag->shiftDR(jtx, (rx == NULL)? NULL: jrx, 8*xfer_len+1, Jtag::SELECT_DR_SCAN);
