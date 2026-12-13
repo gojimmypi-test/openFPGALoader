@@ -205,21 +205,22 @@ bool CologneChip::detect_flash()
 bool CologneChip::dumpFlash(uint32_t base_addr, uint32_t len)
 {
 	/* prepare SPI access */
-	prepare_flash_access();
+	if (!prepare_flash_access())
+		return false;
 
 	printInfo("Read Flash ", false);
+	bool complete = false;
 	try {
 		std::unique_ptr<SPIFlash> flash(_spi ?
 				new SPIFlash(reinterpret_cast<FlashInterface *>(_spi), false, _verbose):
 				new SPIFlash(this, false, _verbose));
-		flash->dump(_filename, base_addr, len);
+		complete = flash->dump(_filename, base_addr, len);
 	} catch (std::exception &e) {
 		printError("Fail");
 		printError(std::string(e.what()));
-		return false;
 	}
 
-	return post_flash_access();
+	return post_flash_access() && complete;
 }
 
 /**

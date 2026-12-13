@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "flashDumpFile.hpp"
 #include "bitparser.hpp"
 #include "common.hpp"
 #include "configBitstreamParser.hpp"
@@ -907,15 +908,15 @@ bool Xilinx::dumpFlash_bpi(uint32_t base_addr, uint32_t len)
 		printError("BPI Flash read failed");
 		return false;
 	}
-	FILE *fd = fopen(_filename.c_str(), "wb");
-	if (!fd) {
-		printError("Can't open dump file");
+	FlashDumpFile output(_filename);
+	if (!output.write(buf.data(), len) || !output.publish()) {
+		printError("Failed to write or publish BPI flash dump");
 		return false;
 	}
-	fwrite(buf.data(), 1, len, fd);
-	fclose(fd);
+	if (!post_flash_access())
+		return false;
 	printSuccess("BPI dump DONE");
-	return post_flash_access();
+	return true;
 }
 
 float Xilinx::get_spiOverJtag_version()
@@ -1369,20 +1370,12 @@ bool Xilinx::dumpFlash(uint32_t base_addr, uint32_t len)
 			/* disable ISC */
 			xcf_flow_disable();
 		}
-		printInfo("Open dump file ", false);
-		FILE *fd = fopen(_filename.c_str(), "wb");
-		if (!fd) {
-			printError("FAIL");
+		FlashDumpFile output(_filename);
+		if (!output.write(buffer.data(), buffer.size()) || !output.publish()) {
+			printError("Failed to write or publish flash dump");
 			return false;
 		}
-		printSuccess("DONE");
-
-		printInfo("Read flash ", false);
-		fwrite(buffer.c_str(), sizeof(uint8_t), buffer.size(), fd);
-
-		printSuccess("DONE");
-
-		fclose(fd);
+		printSuccess("Flash dump DONE");
 
 		return true;
 	}

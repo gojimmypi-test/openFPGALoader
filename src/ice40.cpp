@@ -170,21 +170,22 @@ bool Ice40::detect_flash()
 bool Ice40::dumpFlash(uint32_t base_addr, uint32_t len)
 {
 	/* prepare SPI access */
-	prepare_flash_access();
+	if (!prepare_flash_access())
+		return false;
 	printInfo("Read Flash ", false);
+	bool complete = false;
 	try {
 		SPIFlash flash(reinterpret_cast<FlashInterface *>(_spi), false, _verbose_level);
 		flash.reset();
 		flash.power_up();
-		flash.dump(_filename, base_addr, len);
+		complete = flash.dump(_filename, base_addr, len);
 	} catch (std::exception &e) {
 		printError("Fail");
 		printError(std::string(e.what()));
-		return false;
 	}
 
 	/* release SPI access / reload */
-	return post_flash_access();
+	return post_flash_access() && complete;
 }
 
 bool Ice40::protect_flash(uint32_t len)

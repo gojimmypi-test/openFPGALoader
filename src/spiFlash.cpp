@@ -8,6 +8,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <algorithm>
+#include <climits>
 #include <cmath>
 #include <map>
 #include <iostream>
@@ -17,6 +19,7 @@
 #include "spiFlash.hpp"
 #include "spiFlashdb.hpp"
 #include "flashInterface.hpp"
+#include "flashDumpFile.hpp"
 
 /* read/write status register : 0B addr + 0 dummy */
 #define FLASH_WRSR     0x01
@@ -334,62 +337,52 @@ int SPIFlash::read(int base_addr, uint8_t *data, int len)
 bool SPIFlash::dump(const std::string &filename, const int &base_addr,
 		const int &len, int rd_burst)
 {
-	if (rd_burst == 0)
-		rd_burst = len;
-
-	/* segfault with buffer > 1M */
-	if (rd_burst > 0x100000)
-		rd_burst = 0x100000;
-
-	/* For Micron N25Q with memory > 16MB */
-	if (_addr_4b_mode) {
-		if (!exit_4Byte_addr_mode()) {
-			printError("SpiFlash: failed to exit 4 Byte Address Mode");
-			return false;
-		}
-	}
-
-	std::string data;
-	data.resize(rd_burst);
-
-	printInfo("dump flash (May take time)");
-
-	printInfo("Open dump file ", false);
-	FILE *fd = fopen(filename.c_str(), "wb");
-	if (!fd) {
-		printError("FAIL");
+	if (base_addr < 0 || len <= 0 || len - 1 > INT_MAX - base_addr || rd_burst < 0) {
+		printError("Invalid flash dump range or burst size");
 		return false;
-	} else {
-		printSuccess("DONE");
 	}
 
-	ProgressBar progress("Read flash ", len, 50, _verbose < 0);
-	for (int i = 0; i < len; i += rd_burst) {
-		if (rd_burst + i > len)
-			rd_burst = len - i;
-		if (0 != read(base_addr + i, (uint8_t*)&data[0], rd_burst)) {
-			progress.fail();
-			printError("Failed to read flash");
-			fclose(fd);
-			return false;
+	// Larger buffers are not supported by all flash transports.
+	rd_burst = std::min({rd_burst == 0 ? len : rd_burst, len, 0x100000});
+	std::vector<uint8_t> data(rd_burst);
+	FlashDumpFile output(filename);
+
+	const bool restore_address_mode = _addr_4b_mode;
+	if (restore_address_mode && !exit_4Byte_addr_mode()) {
+		printError("SpiFlash: failed to exit 4 Byte Address Mode");
+		return false;
+	}
+
+	ProgressBar progress("Read flash", len, 50, _verbose < 0);
+	bool complete = true;
+	try {
+		for (int i = 0; i < len;) {
+			const int size = std::min(rd_burst, len - i);
+			if (read(base_addr + i, data.data(), size) != 0)
+				throw std::runtime_error("Failed to read flash");
+			if (!output.write(data.data(), size))
+				throw std::runtime_error("Failed to write flash dump");
+			i += size;
+			progress.display(i);
 		}
-		fwrite(data.c_str(), sizeof(uint8_t), rd_burst, fd);
-		progress.display(i);
+	} catch (const std::exception &e) {
+		printError(e.what());
+		complete = false;
 	}
 
-	progress.done();
-
-	fclose(fd);
-
-	/* For Micron N25Q with memory > 16MB */
-	if (_addr_4b_mode) {
-		if (!enter_4Byte_addr_mode()) {
-			printError("SpiFlash: failed to enter 4 Byte Address Mode");
-			return false;
-		}
+	if (restore_address_mode && !enter_4Byte_addr_mode()) {
+		printError("SpiFlash: failed to enter 4 Byte Address Mode");
+		complete = false;
 	}
-
-	return true;
+	if (complete && !output.publish()) {
+		printError("Failed to close or publish flash dump");
+		complete = false;
+	}
+	if (complete)
+		progress.done();
+	else
+		progress.fail();
+	return complete;
 }
 
 bool SPIFlash::prepare_flash(const int base_addr, const int len)

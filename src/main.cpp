@@ -687,7 +687,20 @@ int main(int argc, char **argv)
 		if (args.file_size == 0) {
 			printError("Error: 0 size for dump");
 		} else {
-			fpga->dumpFlash(args.offset, args.file_size);
+			try {
+				if (!fpga->dumpFlash(args.offset, args.file_size))
+					throw std::runtime_error("Flash dump failed");
+			} catch (const std::exception &e) {
+				printError(e.what());
+				delete fpga;
+				delete jtag;
+				return EXIT_FAILURE;
+			}
+		}
+		if (args.file_size == 0) {
+			delete fpga;
+			delete jtag;
+			return EXIT_FAILURE;
 		}
 	}
 
@@ -805,8 +818,15 @@ int spi_comm(struct arguments args, const cable_t &cable,
 		if (args.prg_type == Device::RD_FLASH) {
 			if (args.file_size == 0) {
 				printError("Error: 0 size for dump");
+				spi_ret = EXIT_FAILURE;
 			} else {
-				target->dumpFlash(args.offset, args.file_size);
+				try {
+					if (!target->dumpFlash(args.offset, args.file_size))
+						spi_ret = EXIT_FAILURE;
+				} catch (const std::exception &e) {
+					printError(e.what());
+					spi_ret = EXIT_FAILURE;
+				}
 			}
 		} else if ((args.prg_type == Device::WR_FLASH ||
 					args.prg_type == Device::WR_SRAM) ||
@@ -868,10 +888,15 @@ int spi_comm(struct arguments args, const cable_t &cable,
 
 			delete bit;
 		} else if (args.prg_type == Device::RD_FLASH) {
-			if (args.file_size == 0)
-				printError("Error: 0 size for dump");
-			else
-				flash.dump(args.bit_file, args.offset, args.file_size);
+			try {
+				if (args.file_size == 0)
+					throw std::runtime_error("Error: 0 size for dump");
+				if (!flash.dump(args.bit_file, args.offset, args.file_size))
+					spi_ret = EXIT_FAILURE;
+			} catch (const std::exception &e) {
+				printError(e.what());
+				spi_ret = EXIT_FAILURE;
+			}
 		}
 
 		if (args.unprotect_flash && args.bit_file.empty())
