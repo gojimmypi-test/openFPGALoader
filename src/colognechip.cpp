@@ -8,6 +8,7 @@
 #include "colognechip.hpp"
 
 #include <memory>
+#include <stdexcept>
 #include <string.h>
 
 #define JTAG_CONFIGURE  0x06
@@ -327,18 +328,16 @@ void CologneChip::programSPI_flash(unsigned int offset, const uint8_t *data,
 
 	SPIFlash flash(reinterpret_cast<FlashInterface *>(_spi), unprotect_flash,
 			_verbose);
-	flash.erase_and_prog(offset, data, length);
-
-	/* verify write if required */
-	if (_verify)
-		flash.verify(offset, data, length);
+	const bool programmed = flash.erase_and_prog(offset, data, length) == 0;
+	const bool verified = programmed && (!_verify || flash.verify(offset, data, length));
 
 	_spi->gpio_set(_rstn_pin);
 	usleep(SLEEP_US);
-
-	waitCfgDone();
-
+	if (verified)
+		waitCfgDone();
 	_spi->gpio_set(_oen_pin);
+	if (!verified)
+		throw std::runtime_error(programmed ? "Flash verification failed" : "Flash programming failed");
 }
 
 /**
@@ -402,13 +401,14 @@ void CologneChip::programJTAG_flash(unsigned int offset, const uint8_t *data,
 	reset();
 
 	SPIFlash flash(this, unprotect_flash, _verbose);
-	flash.erase_and_prog(offset, data, length);
+	const bool programmed = flash.erase_and_prog(offset, data, length) == 0;
+	const bool verified = programmed && (!_verify || flash.verify(offset, data, length));
 
-	/* verify write if required */
-	if (_verify)
-		flash.verify(offset, data, length);
-
-	post_flash_access();
+	const bool released = post_flash_access();
+	if (!verified)
+		throw std::runtime_error(programmed ? "Flash verification failed" : "Flash programming failed");
+	if (!released)
+		throw std::runtime_error("Flash cleanup failed");
 }
 
 /**
