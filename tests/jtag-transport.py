@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 HARNESS = r"""
 #include <cassert>
+#include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -29,13 +31,17 @@ int ftdi_write_data(void *, const uint8_t *, int length) {
     return write_result == -2 ? length : write_result;
 }
 int ftdi_read_data(void *, uint8_t *, int) {
-    assert(!reads.empty());
+    if (reads.empty()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return 0;
+    }
     int result = reads.front();
     reads.erase(reads.begin());
     return result;
 }
 struct FTDIpp_MPSSE {
-    void *_ftdi = nullptr;
+    struct Context { int usb_read_timeout = 50; } context;
+    Context *_ftdi = &context;
     uint8_t _buffer[8]{};
     int _num = 4;
     int mpsse_store(int) { ++_num; return 0; }
@@ -91,7 +97,13 @@ int main() {
     write_result = -2;
     reads = {0, 2, 0, 2};
     assert(ftdi.mpsse_read(rx, 4) == 4);
+    reads = {0, 0, 0, 0, 0, 0, 0, 4};
+    assert(ftdi.mpsse_read(rx, 4) == 4);
     reads = {2, 0, 0, 0};
+    assert(ftdi.mpsse_read(rx, 4) < 0);
+    reads = {};
+    assert(ftdi.mpsse_read(rx, 4) < 0);
+    reads = {-1};
     assert(ftdi.mpsse_read(rx, 4) < 0);
 
     Backend backend;
@@ -163,7 +175,7 @@ def main():
         executable = Path(temp) / "transport.exe"
         unit.write_text(HARNESS + jtag + mpsse[mpsse_start:mpsse_end] + CHECKS)
         subprocess.run(["c++", "-std=c++17", str(unit), "-o", str(executable)], check=True)
-        subprocess.run([str(executable)], cwd=temp, check=True)
+        subprocess.run([str(executable)], cwd=temp, check=True, timeout=10)
     if args.binary:
         check_cli(args.binary, disconnect=False)
         check_cli(args.binary, disconnect=True)
