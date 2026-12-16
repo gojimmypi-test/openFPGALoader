@@ -639,7 +639,8 @@ try {
 
 	/* bulk erase SPI flash */
 	if (args.bulk_erase_flash && args.bit_file.empty()) {
-		fpga->bulk_erase_flash();
+		if (!fpga->bulk_erase_flash())
+			throw std::runtime_error("Flash bulk erase failed");
 	}
 
 	/* protect SPI flash */
@@ -668,24 +669,10 @@ try {
 	}
 
 	if (args.prg_type == Device::RD_FLASH) {
-		if (args.file_size == 0) {
-			printError("Error: 0 size for dump");
-		} else {
-			try {
-				if (!fpga->dumpFlash(args.offset, args.file_size))
-					throw std::runtime_error("Flash dump failed");
-			} catch (const std::exception &e) {
-				printError(e.what());
-				delete fpga;
-				delete jtag;
-				return EXIT_FAILURE;
-			}
-		}
-		if (args.file_size == 0) {
-			delete fpga;
-			delete jtag;
-			return EXIT_FAILURE;
-		}
+		if (args.file_size == 0)
+			throw std::runtime_error("Error: 0 size for dump");
+		if (!fpga->dumpFlash(args.offset, args.file_size))
+			throw std::runtime_error("Flash dump failed");
 	}
 
 	if (args.reset)
