@@ -181,9 +181,7 @@ int SPIFlash::sector_erase(int addr)
 	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
 	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
 
-	_spi->spi_put(cmd, tx, NULL, len);
-
-	return 0;
+	return _spi->spi_put(cmd, tx, NULL, len);
 }
 
 int SPIFlash::block32_erase(int addr)
@@ -199,9 +197,7 @@ int SPIFlash::block32_erase(int addr)
 	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
 	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
 
-	_spi->spi_put(cmd, tx, NULL, len);
-
-	return 0;
+	return _spi->spi_put(cmd, tx, NULL, len);
 }
 
 /* block64 -> sector for micron */
@@ -218,9 +214,7 @@ int SPIFlash::block64_erase(int addr)
 	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
 	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
 
-	_spi->spi_put(cmd, tx, NULL, len);
-
-	return 0;
+	return _spi->spi_put(cmd, tx, NULL, len);
 }
 
 int SPIFlash::sectors_erase(int base_addr, int size)
@@ -252,7 +246,7 @@ int SPIFlash::sectors_erase(int base_addr, int size)
 	printf("start addr: %08x, end_addr: %08x\n", start_addr, end_addr);
 
 	for (int addr = start_addr; addr < end_addr; addr += step) {
-		if (write_enable() == -1) {
+		if (write_enable() != 0) {
 			ret = -1;
 			break;
 		}
@@ -268,10 +262,11 @@ int SPIFlash::sectors_erase(int base_addr, int size)
 			ret = sector_erase(addr);
 		}
 
-		if (ret == -1) {
+		if (ret != 0) {
+			ret = -1;
 			break;
 		}
-		if (_spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 100000, false) == -1) {
+		if (_spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 100000, false) != 0) {
 			ret = -1;
 			break;
 		}
@@ -309,10 +304,11 @@ int SPIFlash::write_page(int addr, const uint8_t *data, int len)
 
 	memcpy(tx+addr_len, data, len);
 
-	if (write_enable() == -1)
+	if (write_enable() != 0)
 		return -1;
 
-	_spi->spi_put(write_cmd, tx, NULL, len+addr_len);
+	if (_spi->spi_put(write_cmd, tx, NULL, len+addr_len) != 0)
+		return -1;
 	return _spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 1000);
 }
 
@@ -513,11 +509,11 @@ bool SPIFlash::erase_and_prog(const std::vector<FlashDataSection> &sections, boo
 
 	/* instead of sector erase => perform a full flash erase */
 	if (full_erase) {
-		if (bulk_erase(true, true) == -1)
+		if (bulk_erase(true, true) != 0)
 			return false;
 	} else {
 		printInfo("Erase Flash: ", false);
-		if (sectors_erase(base_addr, len) == -1)
+		if (sectors_erase(base_addr, len) != 0)
 			return false;
 	}
 
@@ -534,7 +530,7 @@ bool SPIFlash::erase_and_prog(const std::vector<FlashDataSection> &sections, boo
 			if ((_jedec_id >> 8) == 0xbf258d) {
 				size = 1;
 			}
-			if (write_page(base_addr + addr, ptr, size) == -1)
+			if (write_page(base_addr + addr, ptr, size) != 0)
 				return false;
 			progress.display(len_done);
 		}
@@ -568,7 +564,7 @@ int SPIFlash::erase_and_prog(int base_addr, const uint8_t *data, int len)
 
 	/* Now we can erase sector and write new data */
 	ProgressBar progress("Writing", len, 50, _verbose < 0);
-	if (sectors_erase(base_addr, len) == -1)
+	if (sectors_erase(base_addr, len) != 0)
 		return -1;
 
 	const uint8_t *ptr = data;
@@ -578,7 +574,7 @@ int SPIFlash::erase_and_prog(int base_addr, const uint8_t *data, int len)
 		if ((_jedec_id >> 8) == 0xbf258d) {
 			size = 1;
 		}
-		if (write_page(base_addr + addr, ptr, size) == -1)
+		if (write_page(base_addr + addr, ptr, size) != 0)
 			return -1;
 		progress.display(addr);
 	}
@@ -597,7 +593,7 @@ int SPIFlash::erase_and_prog(int base_addr, const uint8_t *data, int len)
 	if (_addr_4b_mode) {
 		if (!enter_4Byte_addr_mode()) {
 			printError("SPIFlash: Failed to enter 4Byte Address mode");
-			return false;
+			return -1;
 		}
 	}
 	return 0;
@@ -677,7 +673,8 @@ void SPIFlash::read_id()
 	uint8_t rx[512];
 	bool has_edid = false;
 
-	_spi->spi_put(0x9F, NULL, rx, 4);
+	if (_spi->spi_put(0x9F, NULL, rx, 4) != 0)
+		throw std::runtime_error("Read ID failed");
 	_jedec_id = 0;
 	for (int i=0; i < 4; i++) {
 		_jedec_id = _jedec_id << 8;
@@ -687,7 +684,7 @@ void SPIFlash::read_id()
 	}
 
 	/* something wrong with read */
-	if ((_jedec_id >> 8) == 0xffff || (_jedec_id >> 8) == 0x0000)
+	if ((_jedec_id >> 8) == 0xffffff || (_jedec_id >> 8) == 0x0000)
 		throw std::runtime_error("Read ID failed");
 
 	if (_verbose > 0)
@@ -833,7 +830,8 @@ void SPIFlash::display_status_reg(uint8_t reg)
 uint8_t SPIFlash::read_status_reg()
 {
 	uint8_t rx;
-	_spi->spi_put(FLASH_RDSR, NULL, &rx, 1);
+	if (_spi->spi_put(FLASH_RDSR, NULL, &rx, 1) != 0)
+		throw std::runtime_error("Read status failed");
 	return rx;
 }
 
@@ -867,7 +865,8 @@ void SPIFlash::power_down()
 
 int SPIFlash::write_enable()
 {
-	_spi->spi_put(FLASH_WREN, NULL, NULL, 0);
+	if (_spi->spi_put(FLASH_WREN, NULL, NULL, 0) != 0)
+		return -1;
 	/* wait WEL */
 	if (_spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WEL, FLASH_RDSR_WEL, 1000)) {
 		printf("write en: Error\n");
