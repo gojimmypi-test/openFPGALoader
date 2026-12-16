@@ -2,7 +2,11 @@ cmake_minimum_required(VERSION 3.10)
 
 # set the project name
 project(openFPGALoader VERSION "1.2.0" LANGUAGES CXX)
-add_definitions(-DVERSION=\"v${PROJECT_VERSION}\")
+set(VERSION_SUFFIX "" CACHE STRING "Optional version suffix (e.g. -custom.1+abc1234)")
+if (NOT "${VERSION_SUFFIX}" MATCHES "^[A-Za-z0-9_.+-]*$")
+	message(FATAL_ERROR "VERSION_SUFFIX must contain only letters, digits, underscores, dots, plus signs or hyphens")
+endif()
+add_definitions(-DVERSION=\"v${PROJECT_VERSION}${VERSION_SUFFIX}\")
 
 #if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
 #	set(WINDOWS_CROSSCOMPILE ON)
