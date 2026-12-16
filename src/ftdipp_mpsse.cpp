@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 
@@ -552,7 +553,10 @@ int FTDIpp_MPSSE::mpsse_read(unsigned char *rx_buff, int len)
 		return ret;
 	}
 
-	int empty_reads = 0;
+	// Use the configured USB timeout as a no-progress budget, not a packet count.
+	const auto timeout = std::chrono::milliseconds(
+			_ftdi->usb_read_timeout > 0 ? _ftdi->usb_read_timeout : 5000);
+	auto deadline = std::chrono::steady_clock::now() + timeout;
 	while (len > 0) {
 		n = ftdi_read_data(_ftdi, p, len);
 		if (n < 0) {
@@ -568,14 +572,14 @@ int FTDIpp_MPSSE::mpsse_read(unsigned char *rx_buff, int len)
 #endif
 
 		if (n == 0) {
-			// Status-only USB packets are possible. Bound retries without data.
-			if (++empty_reads == 3) {
+			// Status-only USB packets are possible even during a valid transfer.
+			if (std::chrono::steady_clock::now() >= deadline) {
 				printError("mpsse_read: incomplete response");
 				return -1;
 			}
 			continue;
 		}
-		empty_reads = 0;
+		deadline = std::chrono::steady_clock::now() + timeout;
 		len -= n;
 		p += n;
 		num_read += n;
